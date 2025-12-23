@@ -1,0 +1,703 @@
+/**
+ * Email Automation Script for Teacher Audit Reports
+ * Sends emails with PDF attachments and tracks email status
+ * Uses HTML email format for better formatting control
+ */
+
+// ============= CONFIGURATION =============
+// Update these settings as needed
+
+const CONFIG = {
+  // Logo settings - Choose ONE of these methods:
+  // Method 1: Use folder ID (script will use first image in folder)
+  LOGO_FOLDER_ID: "1RA4HaMRtCi4IB2SpduU9liYTRyyukf49",
+  
+  // Method 2: Use direct file ID (more reliable - uncomment and add your logo file ID)
+  // To get file ID: Right-click logo in Drive > Get link > Copy the ID from the URL
+  // LOGO_FILE_ID: "YOUR_LOGO_FILE_ID_HERE",
+  
+  LOGO_WIDTH: 200, // Width in pixels for PDF (adjust for your logo - try 150-250)
+  USE_LOGO_FILE_ID: false, // Set to true to use LOGO_FILE_ID instead of folder
+  
+  // Column settings
+  TEACHER_EMAIL_COL: 24, // Column X (changed from W)
+  TEAM_LEAD_EMAIL_COL: 25, // Column Y (changed from X)
+  STATUS_COL: 26, // Column Z (changed from Y)
+  DATA_START_COL: 1, // Column A
+  DATA_END_COL: 23, // Column W (23 columns total - changed from 22)
+  
+  // Email settings
+  EMAIL_SUBJECT: "🚨 Urgent: Audit Feedback - Immediate Action Required",
+  SENDER_NAME: "Academy Ops",
+  
+  // Processing settings
+  EMAIL_DELAY_MS: 1000 // Delay between emails to avoid quota issues
+};
+
+// =========================================
+
+function sendAuditEmails() {
+  const sheet = SpreadsheetApp.getActiveSpreadsheet().getActiveSheet();
+  const lastRow = sheet.getLastRow();
+  
+  // Email subject and body
+  const emailSubject = CONFIG.EMAIL_SUBJECT;
+  const emailBodyHTML = getEmailBodyHTML();
+  const emailBodyPlain = getEmailBodyPlain();
+  
+  // Process each row (starting from row 2, assuming row 1 has headers)
+  for (let row = 2; row <= lastRow; row++) {
+    
+    // Check if email already sent
+    const status = sheet.getRange(row, CONFIG.STATUS_COL).getValue();
+    if (status && status.toString().includes("Mail sent")) {
+      Logger.log(`Row ${row}: Email already sent. Skipping.`);
+      continue;
+    }
+    
+    // Get teacher and team lead emails
+    const teacherEmail = sheet.getRange(row, CONFIG.TEACHER_EMAIL_COL).getValue();
+    const teamLeadEmail = sheet.getRange(row, CONFIG.TEAM_LEAD_EMAIL_COL).getValue();
+    
+    // Validate email addresses
+    if (!teacherEmail || !isValidEmail(teacherEmail)) {
+      Logger.log(`Row ${row}: Invalid or missing teacher email. Skipping.`);
+      continue;
+    }
+    
+    try {
+      // Generate PDF for this row (columns A to W)
+      const pdfBlob = generatePDFReport(sheet, row);
+      
+      // Prepare CC list
+      let ccEmails = "";
+      if (teamLeadEmail && isValidEmail(teamLeadEmail)) {
+        ccEmails = teamLeadEmail;
+      }
+      
+      // Send email with PDF attachment using HTML format
+      const emailOptions = {
+        cc: ccEmails,
+        name: CONFIG.SENDER_NAME,
+        attachments: [pdfBlob],
+        htmlBody: emailBodyHTML
+      };
+      
+      MailApp.sendEmail(
+        teacherEmail,
+        emailSubject,
+        emailBodyPlain, // Plain text fallback
+        emailOptions
+      );
+      
+      // Update status with timestamp
+      const timestamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyy-MM-dd HH:mm:ss");
+      sheet.getRange(row, CONFIG.STATUS_COL).setValue(`Mail sent - ${timestamp}`);
+      
+      Logger.log(`Row ${row}: Email sent successfully to ${teacherEmail}`);
+      
+      // Add a small delay to avoid hitting Gmail quota limits
+      Utilities.sleep(CONFIG.EMAIL_DELAY_MS);
+      
+    } catch (error) {
+      Logger.log(`Row ${row}: Error sending email - ${error.toString()}`);
+      sheet.getRange(row, CONFIG.STATUS_COL).setValue(`Error: ${error.toString()}`);
+    }
+  }
+  
+  SpreadsheetApp.getActiveSpreadsheet().toast("Email automation completed!", "Status", 5);
+}
+
+/**
+ * Generate PDF from columns A to W for a specific row
+ * Format matches the uploaded sample PDF
+ */
+function generatePDFReport(sheet, row) {
+  // Get headers (row 1, columns A to W = 23 columns)
+  const headers = sheet.getRange(1, 1, 1, CONFIG.DATA_END_COL).getValues()[0];
+  
+  // Get data for the specific row (columns A to W)
+  const data = sheet.getRange(row, 1, 1, CONFIG.DATA_END_COL).getValues()[0];
+  
+  // Get teacher name from Column A (index 0)
+  const teacherName = data[0] ? String(data[0]) : "Teacher";
+  
+  // Create a new Google Doc for the report
+  const doc = DocumentApp.create(`Temp_Audit_Report_${teacherName}_${new Date().getTime()}`);
+  const docId = doc.getId();
+  const body = doc.getBody();
+  
+  // Clear any default content
+  body.clear();
+  
+  // Set page margins
+  body.setMarginTop(36);
+  body.setMarginBottom(36);
+  body.setMarginLeft(36);
+  body.setMarginRight(36);
+  
+  // Add company logo at the top
+  let logoAdded = false;
+  try {
+    let logoFile = null;
+    
+    // Try to get logo file
+    if (CONFIG.USE_LOGO_FILE_ID && CONFIG.LOGO_FILE_ID) {
+      // Method 2: Direct file ID
+      Logger.log("Attempting to load logo by file ID");
+      logoFile = DriveApp.getFileById(CONFIG.LOGO_FILE_ID);
+    } else {
+      // Method 1: From folder
+      Logger.log("Attempting to load logo from folder");
+      const logoFolder = DriveApp.getFolderById(CONFIG.LOGO_FOLDER_ID);
+      const logoFiles = logoFolder.getFiles();
+      
+      if (logoFiles.hasNext()) {
+        logoFile = logoFiles.next();
+      }
+    }
+    
+    if (logoFile) {
+      Logger.log(`Logo file found: ${logoFile.getName()}`);
+      
+      const logoBlob = logoFile.getBlob();
+      const logoImage = body.appendImage(logoBlob);
+      
+      // Get original dimensions
+      const originalWidth = logoImage.getWidth();
+      const originalHeight = logoImage.getHeight();
+      
+      // Set width and maintain aspect ratio
+      logoImage.setWidth(CONFIG.LOGO_WIDTH);
+      const aspectRatio = originalHeight / originalWidth;
+      const newHeight = CONFIG.LOGO_WIDTH * aspectRatio;
+      logoImage.setHeight(newHeight);
+      
+      // Center the logo - Get the paragraph that contains the image
+      const imageParent = logoImage.getParent();
+      if (imageParent.getType() === DocumentApp.ElementType.PARAGRAPH) {
+        imageParent.asParagraph().setAlignment(DocumentApp.HorizontalAlignment.CENTER);
+      }
+      
+      logoAdded = true;
+      Logger.log(`Logo added successfully to PDF (Width: ${CONFIG.LOGO_WIDTH}, Height: ${newHeight})`);
+    } else {
+      Logger.log("No logo file found");
+    }
+  } catch (error) {
+    Logger.log("Error adding logo: " + error.toString());
+    Logger.log("Stack trace: " + error.stack);
+    // Continue without logo if there's an error
+  }
+  
+  // Add spacing after logo
+  body.appendParagraph(""); 
+  if (logoAdded) {
+    body.appendParagraph(""); // Extra spacing if logo was added
+  }
+  
+  // Add main title "Demo Audit Report"
+  const title = body.appendParagraph("Demo Audit Report");
+  title.setHeading(DocumentApp.ParagraphHeading.HEADING1);
+  title.setAlignment(DocumentApp.HorizontalAlignment.CENTER);
+  const titleText = title.editAsText();
+  titleText.setFontSize(24);
+  titleText.setBold(true);
+  
+  body.appendParagraph(""); // Spacing
+  
+  // Add "Teacher Name: [Name]" section
+  const teacherNamePara = body.appendParagraph(`Teacher Name: ${teacherName}`);
+  teacherNamePara.setAlignment(DocumentApp.HorizontalAlignment.LEFT);
+  const nameText = teacherNamePara.editAsText();
+  nameText.setFontSize(12);
+  nameText.setBold(true);
+  
+  body.appendParagraph(""); // Spacing
+  
+  // Create table with all data
+  const table = body.appendTable();
+  
+  // Add each field as a row in the table
+  for (let i = 0; i < headers.length; i++) {
+    const headerText = headers[i] ? String(headers[i]) : "";
+    const dataValue = data[i] !== null && data[i] !== undefined ? String(data[i]) : "";
+    
+    // Skip empty headers
+    if (!headerText.trim()) continue;
+    
+    const tableRow = table.appendTableRow();
+    
+    // First column: Header (field name)
+    const headerCell = tableRow.appendTableCell(headerText);
+    headerCell.setWidth(200);
+    headerCell.setPaddingTop(8);
+    headerCell.setPaddingBottom(8);
+    headerCell.setPaddingLeft(10);
+    headerCell.setPaddingRight(10);
+    headerCell.setBackgroundColor("#F5F5F5");
+    
+    // Format header text if it exists
+    if (headerCell.getNumChildren() > 0) {
+      const headerPara = headerCell.getChild(0).asParagraph();
+      if (headerPara.getNumChildren() > 0) {
+        headerPara.editAsText().setBold(true).setFontSize(10);
+      }
+      headerPara.setAlignment(DocumentApp.HorizontalAlignment.LEFT);
+    }
+    
+    // Second column: Data value
+    const dataCell = tableRow.appendTableCell(dataValue);
+    dataCell.setPaddingTop(8);
+    dataCell.setPaddingBottom(8);
+    dataCell.setPaddingLeft(10);
+    dataCell.setPaddingRight(10);
+    
+    // Format data text if it exists
+    if (dataCell.getNumChildren() > 0) {
+      const dataPara = dataCell.getChild(0).asParagraph();
+      if (dataPara.getNumChildren() > 0) {
+        dataPara.editAsText().setFontSize(10);
+      }
+      dataPara.setAlignment(DocumentApp.HorizontalAlignment.LEFT);
+    }
+  }
+  
+  // Style the table
+  table.setBorderWidth(1);
+  table.setBorderColor("#CCCCCC");
+  
+  // Save and close the document
+  doc.saveAndClose();
+  
+  // Small delay to ensure document is saved
+  Utilities.sleep(1000);
+  
+  // Convert to PDF
+  const docFile = DriveApp.getFileById(docId);
+  const pdfBlob = docFile.getAs('application/pdf');
+  pdfBlob.setName(`Audit_Report_${teacherName}.pdf`);
+  
+  // Delete the temporary Google Doc
+  DriveApp.getFileById(docId).setTrashed(true);
+  
+  return pdfBlob;
+}
+
+/**
+ * Alternative PDF generation method using spreadsheet export
+ */
+function generatePDFReportAlt(sheet, row) {
+  const spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
+  const ssId = spreadsheet.getId();
+  
+  // Get teacher name from Column A
+  const teacherName = sheet.getRange(row, 1).getValue();
+  
+  // Create temporary sheet
+  const tempSheetName = `TempPDF_${new Date().getTime()}`;
+  const tempSheet = spreadsheet.insertSheet(tempSheetName);
+  const tempSheetId = tempSheet.getSheetId();
+  
+  try {
+    // Add company logo at the top
+    try {
+      const logoFolder = DriveApp.getFolderById(CONFIG.LOGO_FOLDER_ID);
+      const logoFiles = logoFolder.getFiles();
+      
+      if (logoFiles.hasNext()) {
+        const logoFile = logoFiles.next();
+        // Insert image in the sheet
+        const logoBlob = logoFile.getBlob();
+        tempSheet.insertImage(logoBlob, 1, 1, 0, 0);
+      }
+    } catch (error) {
+      Logger.log("Error adding logo to sheet: " + error.toString());
+    }
+    
+    // Add title
+    tempSheet.getRange(1, 1).setValue("Demo Audit Report");
+    tempSheet.getRange(1, 1).setFontSize(18).setFontWeight("bold").setHorizontalAlignment("center");
+    tempSheet.getRange(1, 1, 1, 2).merge();
+    
+    // Add Teacher Name
+    tempSheet.getRange(2, 1).setValue(`Teacher Name: ${teacherName}`);
+    tempSheet.getRange(2, 1).setFontSize(12).setFontWeight("bold");
+    tempSheet.getRange(2, 1, 1, 2).merge();
+    
+    // Add empty row for spacing
+    let currentRow = 4;
+    
+    // Get headers and data (columns A to W = 23 columns)
+    const headers = sheet.getRange(1, 1, 1, CONFIG.DATA_END_COL).getValues()[0];
+    const data = sheet.getRange(row, 1, 1, CONFIG.DATA_END_COL).getValues()[0];
+    
+    // Create table format
+    for (let i = 0; i < headers.length; i++) {
+      if (!headers[i]) continue;
+      
+      // Header column
+      tempSheet.getRange(currentRow, 1).setValue(headers[i]);
+      tempSheet.getRange(currentRow, 1).setBackground("#F5F5F5").setFontWeight("bold");
+      
+      // Data column
+      tempSheet.getRange(currentRow, 2).setValue(data[i]);
+      
+      currentRow++;
+    }
+    
+    // Format the sheet
+    tempSheet.setColumnWidth(1, 300);
+    tempSheet.setColumnWidth(2, 400);
+    
+    // Add borders
+    const dataRange = tempSheet.getRange(4, 1, currentRow - 4, 2);
+    dataRange.setBorder(true, true, true, true, true, true, "#CCCCCC", SpreadsheetApp.BorderStyle.SOLID);
+    
+    // Construct export URL
+    const url = `https://docs.google.com/spreadsheets/d/${ssId}/export?` +
+      `format=pdf` +
+      `&gid=${tempSheetId}` +
+      `&portrait=true` +
+      `&fitw=true` +
+      `&size=A4` +
+      `&sheetnames=false` +
+      `&printtitle=false` +
+      `&pagenumbers=false` +
+      `&gridlines=false` +
+      `&fzr=false` +
+      `&top_margin=0.5` +
+      `&bottom_margin=0.5` +
+      `&left_margin=0.5` +
+      `&right_margin=0.5`;
+    
+    // Fetch PDF
+    const token = ScriptApp.getOAuthToken();
+    const response = UrlFetchApp.fetch(url, {
+      headers: {
+        'Authorization': `Bearer ${token}`
+      },
+      muteHttpExceptions: true
+    });
+    
+    if (response.getResponseCode() !== 200) {
+      throw new Error(`PDF generation failed: ${response.getContentText()}`);
+    }
+    
+    const pdfBlob = response.getBlob();
+    pdfBlob.setName(`Audit_Report_${teacherName}.pdf`);
+    
+    return pdfBlob;
+    
+  } finally {
+    // Delete temporary sheet
+    spreadsheet.deleteSheet(tempSheet);
+  }
+}
+
+/**
+ * Get email body in HTML format for better formatting control
+ */
+function getEmailBodyHTML() {
+  return `<html>
+<body style="font-family: Arial, sans-serif; font-size: 14px; line-height: 1.6; color: #333;">
+
+<p>Dear Teacher,</p>
+
+<p>In today's ever-evolving educational landscape, we are continually presented with challenges that also serve as opportunities for growth and transformation.</p>
+
+<p>🚨 <strong>Alert:</strong> We are sharing the audit feedback from your recent demo class. <strong>Immediate attention is required</strong>, as we aim to work with you to enhance the learning experience for all students.</p>
+
+<p>We kindly request your utmost attention in ensuring that every student leaves your sessions with a sense of excitement, motivation, and inspiration in their learning journey. Your role as an educator is vital in shaping a positive and impactful experience for them.</p>
+
+<p><strong>Audit Report Cohort &lt;= 75% - Please review the attached report.</strong></p>
+
+<p><strong>Action Required:</strong></p>
+<ul>
+<li>Carefully go through the <a href="https://docs.google.com/document/d/1XnseXtm3UFvZDVTphbkUsKRdqR_T8uYV5NYKS_S8GIg/edit?tab=t.0" style="color: #1a73e8; text-decoration: none;">Performance Enhancement Program – Teachers</a>.</li>
+<li>Incorporate the feedback provided to improve session quality, hygiene, engagement, and overall effectiveness.</li>
+</ul>
+
+<p><strong>Important:</strong></p>
+<ul>
+<li>Please treat this matter with high priority, as future demo class assignments will be based on your performance reports.</li>
+<li>Your classes are currently under review for performance evaluation.</li>
+<li>Any performance lapses may result in corrective actions.</li>
+</ul>
+
+<p>We encourage you to take this feedback constructively and connect with your Training team/TL/RM for guidance and support.</p>
+
+<p>Thank you for your cooperation and continued commitment.</p>
+
+<p><strong>Happy Teaching!</strong></p>
+
+<p>Thanks and Regards,<br>
+Academy Ops</p>
+
+</body>
+</html>`;
+}
+
+/**
+ * Get plain text version of email body (fallback for non-HTML email clients)
+ */
+function getEmailBodyPlain() {
+  return `Dear Teacher,
+
+In today's ever-evolving educational landscape, we are continually presented with challenges that also serve as opportunities for growth and transformation.
+
+🚨 Alert: We are sharing the audit feedback from your recent demo class. Immediate attention is required, as we aim to work with you to enhance the learning experience for all students.
+
+We kindly request your utmost attention in ensuring that every student leaves your sessions with a sense of excitement, motivation, and inspiration in their learning journey. Your role as an educator is vital in shaping a positive and impactful experience for them.
+
+Audit Report Cohort <= 75% - Please review the attached report.
+
+Action Required:
+* Carefully go through the Performance Enhancement Program – Teachers: https://docs.google.com/document/d/1XnseXtm3UFvZDVTphbkUsKRdqR_T8uYV5NYKS_S8GIg/edit?tab=t.0
+* Incorporate the feedback provided to improve session quality, hygiene, engagement, and overall effectiveness.
+
+Important:
+* Please treat this matter with high priority, as future demo class assignments will be based on your performance reports.
+* Your classes are currently under review for performance evaluation.
+* Any performance lapses may result in corrective actions.
+
+We encourage you to take this feedback constructively and connect with your Training team/TL/RM for guidance and support.
+
+Thank you for your cooperation and continued commitment.
+
+Happy Teaching!
+
+Thanks and Regards,
+Academy Ops`;
+}
+
+/**
+ * Validate email address format
+ */
+function isValidEmail(email) {
+  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+  return emailRegex.test(email);
+}
+
+/**
+ * Create menu for easy access
+ */
+function onOpen() {
+  const ui = SpreadsheetApp.getUi();
+  ui.createMenu('Email Automation')
+    .addItem('Send Audit Emails', 'sendAuditEmails')
+    .addItem('Send Audit Emails (Alt Method)', 'sendAuditEmailsAlt')
+    .addSeparator()
+    .addItem('Test Single Email (Method 1)', 'testSingleEmail')
+    .addItem('Test Single Email (Method 2)', 'testSingleEmailAlt')
+    .addSeparator()
+    .addItem('Test Logo Access', 'testLogoAccess')
+    .addToUi();
+}
+
+/**
+ * Test function to verify logo can be accessed
+ */
+function testLogoAccess() {
+  try {
+    const logoFolder = DriveApp.getFolderById(CONFIG.LOGO_FOLDER_ID);
+    Logger.log("Logo folder accessed successfully");
+    
+    const logoFiles = logoFolder.getFiles();
+    let fileCount = 0;
+    let logoFileName = "";
+    
+    while (logoFiles.hasNext()) {
+      const file = logoFiles.next();
+      fileCount++;
+      if (fileCount === 1) {
+        logoFileName = file.getName();
+        Logger.log(`First logo file: ${logoFileName}`);
+      }
+    }
+    
+    if (fileCount === 0) {
+      SpreadsheetApp.getUi().alert(
+        "Logo Test Failed", 
+        "No files found in the logo folder. Please add an image file (PNG, JPG) to the folder.",
+        SpreadsheetApp.getUi().ButtonSet.OK
+      );
+    } else {
+      SpreadsheetApp.getUi().alert(
+        "Logo Test Successful!", 
+        `Found ${fileCount} file(s) in logo folder.\nFirst file: ${logoFileName}\n\nThe logo should appear in PDFs.`,
+        SpreadsheetApp.getUi().ButtonSet.OK
+      );
+    }
+    
+  } catch (error) {
+    Logger.log("Error accessing logo: " + error.toString());
+    SpreadsheetApp.getUi().alert(
+      "Logo Test Failed",
+      `Error: ${error.toString()}\n\nPlease check:\n1. Folder ID is correct: ${CONFIG.LOGO_FOLDER_ID}\n2. You have access to the folder\n3. Run authorization again`,
+      SpreadsheetApp.getUi().ButtonSet.OK
+    );
+  }
+}
+
+/**
+ * Send emails using alternative PDF method
+ */
+function sendAuditEmailsAlt() {
+  const sheet = SpreadsheetApp.getActiveSpreadsheet().getActiveSheet();
+  const lastRow = sheet.getLastRow();
+  
+  const emailSubject = CONFIG.EMAIL_SUBJECT;
+  const emailBodyHTML = getEmailBodyHTML();
+  const emailBodyPlain = getEmailBodyPlain();
+  
+  for (let row = 2; row <= lastRow; row++) {
+    
+    const status = sheet.getRange(row, CONFIG.STATUS_COL).getValue();
+    if (status && status.toString().includes("Mail sent")) {
+      Logger.log(`Row ${row}: Email already sent. Skipping.`);
+      continue;
+    }
+    
+    const teacherEmail = sheet.getRange(row, CONFIG.TEACHER_EMAIL_COL).getValue();
+    const teamLeadEmail = sheet.getRange(row, CONFIG.TEAM_LEAD_EMAIL_COL).getValue();
+    
+    if (!teacherEmail || !isValidEmail(teacherEmail)) {
+      Logger.log(`Row ${row}: Invalid or missing teacher email. Skipping.`);
+      continue;
+    }
+    
+    try {
+      // Use alternative PDF method
+      const pdfBlob = generatePDFReportAlt(sheet, row);
+      
+      let ccEmails = "";
+      if (teamLeadEmail && isValidEmail(teamLeadEmail)) {
+        ccEmails = teamLeadEmail;
+      }
+      
+      const emailOptions = {
+        cc: ccEmails,
+        name: CONFIG.SENDER_NAME,
+        attachments: [pdfBlob],
+        htmlBody: emailBodyHTML
+      };
+      
+      MailApp.sendEmail(
+        teacherEmail,
+        emailSubject,
+        emailBodyPlain,
+        emailOptions
+      );
+      
+      const timestamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyy-MM-dd HH:mm:ss");
+      sheet.getRange(row, CONFIG.STATUS_COL).setValue(`Mail sent - ${timestamp}`);
+      
+      Logger.log(`Row ${row}: Email sent successfully to ${teacherEmail}`);
+      
+      Utilities.sleep(CONFIG.EMAIL_DELAY_MS);
+      
+    } catch (error) {
+      Logger.log(`Row ${row}: Error sending email - ${error.toString()}`);
+      sheet.getRange(row, CONFIG.STATUS_COL).setValue(`Error: ${error.toString()}`);
+    }
+  }
+  
+  SpreadsheetApp.getActiveSpreadsheet().toast("Email automation completed!", "Status", 5);
+}
+
+/**
+ * Test function - Method 1 (Google Docs)
+ */
+function testSingleEmail() {
+  const sheet = SpreadsheetApp.getActiveSpreadsheet().getActiveSheet();
+  const row = 2;
+  
+  const teacherEmail = sheet.getRange(row, CONFIG.TEACHER_EMAIL_COL).getValue();
+  const teamLeadEmail = sheet.getRange(row, CONFIG.TEAM_LEAD_EMAIL_COL).getValue();
+  
+  if (!teacherEmail || !isValidEmail(teacherEmail)) {
+    SpreadsheetApp.getUi().alert("Invalid teacher email in row 2");
+    return;
+  }
+  
+  try {
+    SpreadsheetApp.getUi().alert("Generating PDF... This may take a moment.");
+    
+    const pdfBlob = generatePDFReport(sheet, row);
+    const emailSubject = CONFIG.EMAIL_SUBJECT;
+    const emailBodyHTML = getEmailBodyHTML();
+    const emailBodyPlain = getEmailBodyPlain();
+    
+    let ccEmails = "";
+    if (teamLeadEmail && isValidEmail(teamLeadEmail)) {
+      ccEmails = teamLeadEmail;
+    }
+    
+    const emailOptions = {
+      cc: ccEmails,
+      name: CONFIG.SENDER_NAME,
+      attachments: [pdfBlob],
+      htmlBody: emailBodyHTML
+    };
+    
+    MailApp.sendEmail(teacherEmail, emailSubject, emailBodyPlain, emailOptions);
+    
+    const timestamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyy-MM-dd HH:mm:ss");
+    sheet.getRange(row, CONFIG.STATUS_COL).setValue(`Mail sent - ${timestamp}`);
+    
+    SpreadsheetApp.getUi().alert(`Test email sent successfully to ${teacherEmail}!`);
+    
+  } catch (error) {
+    SpreadsheetApp.getUi().alert(`Error: ${error.toString()}`);
+    Logger.log(`Error details: ${error.stack}`);
+  }
+}
+
+/**
+ * Test function - Method 2 (Spreadsheet Export)
+ */
+function testSingleEmailAlt() {
+  const sheet = SpreadsheetApp.getActiveSpreadsheet().getActiveSheet();
+  const row = 2;
+  
+  const teacherEmail = sheet.getRange(row, CONFIG.TEACHER_EMAIL_COL).getValue();
+  const teamLeadEmail = sheet.getRange(row, CONFIG.TEAM_LEAD_EMAIL_COL).getValue();
+  
+  if (!teacherEmail || !isValidEmail(teacherEmail)) {
+    SpreadsheetApp.getUi().alert("Invalid teacher email in row 2");
+    return;
+  }
+  
+  try {
+    SpreadsheetApp.getUi().alert("Generating PDF using alternate method... This may take a moment.");
+    
+    const pdfBlob = generatePDFReportAlt(sheet, row);
+    const emailSubject = CONFIG.EMAIL_SUBJECT;
+    const emailBodyHTML = getEmailBodyHTML();
+    const emailBodyPlain = getEmailBodyPlain();
+    
+    let ccEmails = "";
+    if (teamLeadEmail && isValidEmail(teamLeadEmail)) {
+      ccEmails = teamLeadEmail;
+    }
+    
+    const emailOptions = {
+      cc: ccEmails,
+      name: CONFIG.SENDER_NAME,
+      attachments: [pdfBlob],
+      htmlBody: emailBodyHTML
+    };
+    
+    MailApp.sendEmail(teacherEmail, emailSubject, emailBodyPlain, emailOptions);
+    
+    const timestamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), "yyyy-MM-dd HH:mm:ss");
+    sheet.getRange(row, CONFIG.STATUS_COL).setValue(`Mail sent - ${timestamp}`);
+    
+    SpreadsheetApp.getUi().alert(`Test email sent successfully to ${teacherEmail} using alternate method!`);
+    
+  } catch (error) {
+    SpreadsheetApp.getUi().alert(`Error: ${error.toString()}`);
+    Logger.log(`Error details: ${error.stack}`);
+  }
+}
